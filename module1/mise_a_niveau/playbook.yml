@@ -1,0 +1,121 @@
+---
+- name: "Mise à niveau Module 1 - Serveur de supervision (srv-sup)"
+  hosts: superviseur
+  become: true
+  tasks:
+    - name: "Installation des outils clients SNMP et de rsyslog"
+      apt:
+        name:
+          - rsyslog
+          - snmp
+          - curl
+        state: present
+        update_cache: true
+
+    - name: "Configuration de rsyslog en écoute TCP 514 (collecteur central)"
+      copy:
+        dest: /etc/rsyslog.d/10-collecteur.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # Module de réception TCP 514
+          module(load="imtcp")
+          input(type="imtcp" port="514")
+
+          # Stockage dédié des journaux issus des machines distantes (sans duplication locale)
+          if ($fromhost-ip != '127.0.0.1') then {
+              action(type="omfile" file="/var/log/remote-hosts.log")
+              stop
+          }
+      notify: Redemarrer rsyslog srv-sup
+
+    - name: "Création initiale de /var/log/remote-hosts.log (idempotent)"
+      copy:
+        dest: /var/log/remote-hosts.log
+        content: ""
+        force: false
+        owner: root
+        group: adm
+        mode: '0640'
+
+    - name: "Garantir les permissions sur /var/log/remote-hosts.log"
+      file:
+        path: /var/log/remote-hosts.log
+        state: file
+        owner: root
+        group: adm
+        mode: '0640'
+
+    - name: "Activation et démarrage de rsyslog sur srv-sup"
+      service:
+        name: rsyslog
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Redemarrer rsyslog srv-sup
+      service:
+        name: rsyslog
+        state: restarted
+        enabled: true
+
+- name: "Mise à niveau Module 1 - Hôte supervisé (srv-log)"
+  hosts: cibles
+  become: true
+  tasks:
+    - name: "Installation du démon snmpd et de rsyslog"
+      apt:
+        name:
+          - snmpd
+          - rsyslog
+          - bsdutils
+        state: present
+        update_cache: true
+
+    - name: "Configuration de snmpd (écoute UDP 161, communauté restreinte à srv-sup)"
+      copy:
+        dest: /etc/snmp/snmpd.conf
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          agentAddress udp:161
+          rocommunity public 10.0.0.10
+          sysLocation    "Salle Serveur - Baie 1"
+          sysContact     "admin@lab.lan"
+          sysName        "srv-log"
+      notify: Redemarrer snmpd
+
+    - name: "Configuration du relais rsyslog vers srv-sup en TCP"
+      copy:
+        dest: /etc/rsyslog.d/90-forward.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # Transfert de l'ensemble des flux vers srv-sup (10.0.0.10) en TCP
+          *.* action(type="omfwd" target="10.0.0.10" port="514" protocol="tcp")
+      notify: Redemarrer rsyslog srv-log
+
+    - name: "Activation et démarrage de snmpd et rsyslog sur srv-log"
+      service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - snmpd
+        - rsyslog
+
+  handlers:
+    - name: Redemarrer snmpd
+      service:
+        name: snmpd
+        state: restarted
+        enabled: true
+
+    - name: Redemarrer rsyslog srv-log
+      service:
+        name: rsyslog
+        state: restarted
+        enabled: true

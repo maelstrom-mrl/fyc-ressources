@@ -1,0 +1,78 @@
+services:
+  # Base de données PostgreSQL 16 (Alpine, empreinte réduite pour VM 2 Go RAM)
+  postgres-server:
+    image: postgres:16-alpine
+    container_name: zabbix-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-zabbix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zabbix_db_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-zabbix}
+    volumes:
+      - zabbix-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-zabbix} -d ${POSTGRES_DB:-zabbix}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    mem_limit: 256m
+    networks:
+      - zabbix-net
+
+  # Serveur central Zabbix 7.0 LTS (initialise automatiquement le schéma PostgreSQL)
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    container_name: zabbix-server
+    restart: unless-stopped
+    ports:
+      - "${ZBX_SERVER_PORT:-10051}:10051"
+    environment:
+      DB_SERVER_HOST: postgres-server
+      POSTGRES_USER: ${POSTGRES_USER:-zabbix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zabbix_db_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-zabbix}
+      ZBX_STARTPOLLERS: 3
+      ZBX_STARTPINGERS: 1
+      ZBX_STARTTRAPPERS: 2
+      ZBX_CACHESIZE: 32M
+      ZBX_HISTORYCACHESIZE: 16M
+      ZBX_TRENDCACHESIZE: 4M
+      ZBX_VALUECACHESIZE: 8M
+    depends_on:
+      postgres-server:
+        condition: service_healthy
+    mem_limit: 384m
+    networks:
+      - zabbix-net
+
+  # Interface web d'administration Nginx / PHP (port 8080, API JSON-RPC sur /api_jsonrpc.php)
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    container_name: zabbix-web
+    restart: unless-stopped
+    ports:
+      - "${ZBX_WEB_PORT:-8080}:8080"
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_SERVER_NAME: "Supervision ESGI (srv-sup)"
+      DB_SERVER_HOST: postgres-server
+      POSTGRES_USER: ${POSTGRES_USER:-zabbix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-zabbix_db_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-zabbix}
+      PHP_TZ: ${PHP_TZ:-Europe/Paris}
+    depends_on:
+      postgres-server:
+        condition: service_healthy
+      zabbix-server:
+        condition: service_started
+    mem_limit: 256m
+    networks:
+      - zabbix-net
+
+volumes:
+  zabbix-db-data:
+
+networks:
+  zabbix-net:
+    driver: bridge

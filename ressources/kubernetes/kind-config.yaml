@@ -1,0 +1,27 @@
+# Configuration du cluster Kubernetes local avec kind
+# Dédié au banc d'essai Debian 13 (srv-log en 10.0.0.20)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: k8s-lab
+networking:
+  # Écoute de l'API Server sur l'IP du banc d'essai pour accès externe depuis srv-sup (10.0.0.10)
+  apiServerAddress: "10.0.0.20"
+  apiServerPort: 6443
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Ingress / NodePort HTTP standard
+      - containerPort: 30080
+        hostPort: 30080
+        listenAddress: "0.0.0.0"
+        protocol: TCP
+      # NodePort Grafana
+      - containerPort: 30300
+        hostPort: 30300
+        listenAddress: "0.0.0.0"
+        protocol: TCP
+      # NodePort Prometheus
+      - containerPort: 30090
+        hostPort: 30090
+        listenAddress: "0.0.0.0"
+        protocol: TCP

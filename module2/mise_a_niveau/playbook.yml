@@ -1,0 +1,256 @@
+---
+- name: "Mise à niveau Module 2 - Pile Zabbix 7.0 LTS par Docker Compose (srv-sup)"
+  hosts: superviseur
+  become: true
+  vars:
+    zabbix_stack_dir: /opt/zabbix-stack
+    repo_ressources_dir: "{{ playbook_dir }}/../../ressources"
+  tasks:
+    - name: "Installation de Docker, Docker Compose et curl sous Debian 13"
+      apt:
+        name:
+          - docker.io
+          - docker-compose
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: true
+
+    - name: "Activation et démarrage du démon Docker"
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: "Vérification de l'existence de l'utilisateur debian"
+      command: id -u debian
+      register: debian_user_check
+      changed_when: false
+      failed_when: false
+
+    - name: "Ajout de l'utilisateur debian au groupe docker"
+      user:
+        name: debian
+        groups: docker
+        append: true
+      when: debian_user_check.rc == 0
+
+    - name: "Création du répertoire d'exploitation de la pile Zabbix"
+      file:
+        path: "{{ zabbix_stack_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: "Déploiement du fichier docker-compose.yml depuis ressources/"
+      copy:
+        src: "{{ repo_ressources_dir }}/docker-compose/zabbix-stack/docker-compose.yml"
+        dest: "{{ zabbix_stack_dir }}/docker-compose.yml"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: "Déploiement du fichier .env depuis .env.example (si absent)"
+      copy:
+        src: "{{ repo_ressources_dir }}/docker-compose/zabbix-stack/.env.example"
+        dest: "{{ zabbix_stack_dir }}/.env"
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+
+    - name: "Démarrage de la pile Zabbix 7.0 LTS via Docker Compose"
+      command: docker compose up -d
+      args:
+        chdir: "{{ zabbix_stack_dir }}"
+      register: compose_up
+      changed_when: "'Started' in compose_up.stderr or 'Created' in compose_up.stderr or 'Recreated' in compose_up.stderr"
+
+    - name: "Création d'un wrapper /usr/local/bin/zabbix_get vers le conteneur zabbix-server"
+      copy:
+        dest: /usr/local/bin/zabbix_get
+        owner: root
+        group: root
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          exec docker exec zabbix-server zabbix_get "$@"
+
+    - name: "Attente de la disponibilité de l'interface web Zabbix (http://127.0.0.1:8080)"
+      uri:
+        url: "http://127.0.0.1:8080/"
+        status_code: [200, 302]
+      register: zabbix_web_check
+      retries: 24
+      delay: 5
+      until: zabbix_web_check.status in [200, 302]
+
+- name: "Mise à niveau Module 2 - Agent Zabbix 2, sondes et Kubernetes kind (srv-log)"
+  hosts: cibles
+  become: true
+  vars:
+    k8s_lab_dir: /opt/k8s-lab
+    repo_ressources_dir: "{{ playbook_dir }}/../../ressources"
+  tasks:
+    - name: "Installation de Docker, zabbix-agent2 (Debian 13 natif) et stress-ng"
+      apt:
+        name:
+          - docker.io
+          - containerd
+          - zabbix-agent2
+          - stress-ng
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: true
+
+    - name: "Activation et démarrage de Docker"
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: "Vérification de l'existence de l'utilisateur debian"
+      command: id -u debian
+      register: debian_user_check_log
+      changed_when: false
+      failed_when: false
+
+    - name: "Ajout de l'utilisateur debian au groupe docker"
+      user:
+        name: debian
+        groups: docker
+        append: true
+      when: debian_user_check_log.rc == 0
+
+    - name: "Configuration de zabbix_agent2.conf"
+      lineinfile:
+        path: /etc/zabbix/zabbix_agent2.conf
+        regexp: "^#? *{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+      loop:
+        - { key: "Server", value: "10.0.0.10" }
+        - { key: "ServerActive", value: "10.0.0.10" }
+        - { key: "Hostname", value: "srv-log" }
+      notify: Redemarrer Agent Zabbix
+
+    - name: "Création du script de sonde mémoire personnalisée (/proc/meminfo)"
+      copy:
+        dest: /usr/local/bin/check_mem_used.sh
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          awk '
+            /MemTotal/     { total = $2 }
+            /MemAvailable/ { avail = $2 }
+            END { if (total > 0) printf "%.1f\n", ((total - avail) / total) * 100 }
+          ' /proc/meminfo
+
+    - name: "Création du script de sonde espace disque paramétrée"
+      copy:
+        dest: /usr/local/bin/check_disk_used.sh
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          TARGET="${1:-/}"
+          if ! df "$TARGET" >/dev/null 2>&1; then
+            echo "Erreur : point de montage $TARGET introuvable" >&2
+            exit 3
+          fi
+          df --output=pcent "$TARGET" | tail -n 1 | tr -d ' %'
+
+    - name: "Suppression de l'ancien fichier custom_mem.conf si présent"
+      file:
+        path: /etc/zabbix/zabbix_agent2.d/custom_mem.conf
+        state: absent
+      notify: Redemarrer Agent Zabbix
+
+    - name: "Configuration des UserParameter Zabbix (mémoire et disque)"
+      copy:
+        dest: /etc/zabbix/zabbix_agent2.d/custom_probes.conf
+        mode: '0644'
+        content: |
+          # Sondes personnalisées du banc d'essai (Module 2 et Module 4)
+          UserParameter=custom.memory.used_pct,/usr/local/bin/check_mem_used.sh
+          UserParameter=custom.disk.used_pct[*],/usr/local/bin/check_disk_used.sh "$1"
+      notify: Redemarrer Agent Zabbix
+
+    - name: "Activation et démarrage de zabbix-agent2"
+      service:
+        name: zabbix-agent2
+        state: started
+        enabled: true
+
+    - name: "Installation de kind"
+      get_url:
+        url: "https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64"
+        dest: "/usr/local/bin/kind"
+        mode: '0755'
+
+    - name: "Installation de kubectl"
+      get_url:
+        url: "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl"
+        dest: "/usr/local/bin/kubectl"
+        mode: '0755'
+
+    - name: "Création du répertoire des manifestes Kubernetes"
+      file:
+        path: "{{ k8s_lab_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: "Copie des manifestes Kubernetes depuis ressources/"
+      copy:
+        src: "{{ item.src }}"
+        dest: "{{ k8s_lab_dir }}/{{ item.dest }}"
+        mode: '0644'
+      loop:
+        - { src: "{{ repo_ressources_dir }}/kubernetes/kind-config.yaml", dest: "kind-config.yaml" }
+        - { src: "{{ repo_ressources_dir }}/kubernetes/app-test/nginx-deployment.yaml", dest: "nginx-deployment.yaml" }
+        - { src: "{{ repo_ressources_dir }}/kubernetes/zabbix-rbac/zabbix-monitoring-rbac.yaml", dest: "zabbix-monitoring-rbac.yaml" }
+
+    - name: "Vérification de l'existence du cluster kind k8s-lab"
+      command: kind get clusters
+      register: kind_clusters
+      changed_when: false
+
+    - name: "Création du cluster kind k8s-lab (API 10.0.0.20:6443 + NodePorts 30080/30090/30300)"
+      command: "kind create cluster --name k8s-lab --config {{ k8s_lab_dir }}/kind-config.yaml"
+      when: "'k8s-lab' not in kind_clusters.stdout_lines"
+
+    - name: "Création du répertoire /home/debian/.kube si l'utilisateur debian existe"
+      file:
+        path: /home/debian/.kube
+        state: directory
+        owner: debian
+        group: debian
+        mode: '0700'
+      when: debian_user_check_log.rc == 0
+
+    - name: "Partage du kubeconfig avec l'utilisateur debian"
+      copy:
+        src: /root/.kube/config
+        dest: /home/debian/.kube/config
+        remote_src: true
+        owner: debian
+        group: debian
+        mode: '0600'
+      when: debian_user_check_log.rc == 0
+
+    - name: "Déploiement de l'application témoin web-nginx et du RBAC Zabbix"
+      command: "kubectl apply -f {{ k8s_lab_dir }}/{{ item }}"
+      environment:
+        KUBECONFIG: /root/.kube/config
+      loop:
+        - nginx-deployment.yaml
+        - zabbix-monitoring-rbac.yaml
+      register: k8s_apply
+      changed_when: "'created' in k8s_apply.stdout or 'configured' in k8s_apply.stdout"
+
+  handlers:
+    - name: Redemarrer Agent Zabbix
+      service:
+        name: zabbix-agent2
+        state: restarted
+        enabled: true

@@ -1,0 +1,128 @@
+---
+- name: "Mise à niveau Module 4 - Défense périmétrique et WAF (srv-log)"
+  hosts: cibles
+  become: true
+  tasks:
+    - name: "Installation du serveur web Nginx"
+      apt:
+        name:
+          - nginx
+          - curl
+          - ca-certificates
+        state: present
+        update_cache: true
+
+    - name: "Création de la page web statique de test"
+      copy:
+        dest: /var/www/html/index.html
+        mode: '0644'
+        content: |
+          <!DOCTYPE html>
+          <html>
+          <head><title>Service Web srv-log</title></head>
+          <body>
+            <h1>Service Web de Production - srv-log</h1>
+            <p>Environnement supervisé et protégé par CrowdSec.</p>
+          </body>
+          </html>
+
+    - name: "Démarrage du service Nginx"
+      service:
+        name: nginx
+        state: started
+        enabled: true
+
+    - name: "Ajout du dépôt officiel CrowdSec"
+      shell: |
+        curl -s https://install.crowdsec.net | sh
+      args:
+        creates: /etc/apt/sources.list.d/crowdsec_crowdsec.list
+
+    - name: "Installation de CrowdSec et du bouncer Nginx"
+      apt:
+        name:
+          - crowdsec
+          - crowdsec-nginx-bouncer
+        state: present
+        update_cache: true
+      notify:
+        - Redemarrer CrowdSec
+        - Redemarrer Nginx
+
+    - name: "Création du répertoire /etc/crowdsec/acquis.d"
+      file:
+        path: /etc/crowdsec/acquis.d
+        state: directory
+        mode: '0755'
+
+    - name: "Configuration dédiée de l'acquisition des journaux Nginx (sans écraser acquis.yaml)"
+      copy:
+        dest: /etc/crowdsec/acquis.d/nginx.yaml
+        mode: '0644'
+        content: |
+          filenames:
+            - /var/log/nginx/access.log
+            - /var/log/nginx/error.log
+          labels:
+            type: nginx
+      notify: Redemarrer CrowdSec
+
+    - name: "Installation des collections de scénarios CrowdSec"
+      shell: |
+        cscli collections install crowdsecurity/nginx --force
+        cscli collections install crowdsecurity/http-cve --force
+      notify: Redemarrer CrowdSec
+
+    - name: "Garantir que CrowdSec et Nginx sont actifs"
+      service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - crowdsec
+        - nginx
+
+  handlers:
+    - name: Redemarrer CrowdSec
+      service:
+        name: crowdsec
+        state: restarted
+        enabled: true
+
+    - name: Redemarrer Nginx
+      service:
+        name: nginx
+        state: restarted
+        enabled: true
+
+- name: "Mise à niveau Module 4 - Outils de simulation et webhooks (srv-sup)"
+  hosts: superviseur
+  become: true
+  tasks:
+    - name: "Installation des outils de simulation HTTP et webhooks (Debian 13)"
+      apt:
+        name:
+          - curl
+          - jq
+          - ca-certificates
+        state: present
+        update_cache: true
+
+    - name: "Mise à disposition du script utilitaire de webhook Discord"
+      copy:
+        dest: /usr/local/bin/send_discord_alert.sh
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          WEBHOOK_URL="${1:-}"
+          MESSAGE="${2:-Alerte supervision test}"
+          if [ -z "$WEBHOOK_URL" ]; then
+              echo "Usage: $0 <WEBHOOK_URL> [MESSAGE]"
+              exit 1
+          fi
+          PAYLOAD=$(jq -n --arg content "$MESSAGE" '{content: $content}')
+          curl -fsS -H "Content-Type: application/json" \
+               -X POST \
+               -d "$PAYLOAD" \
+               "$WEBHOOK_URL"

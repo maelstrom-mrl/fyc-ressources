@@ -1,0 +1,57 @@
+# Compte de service dédié à la supervision Zabbix
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zabbix-monitoring
+  namespace: default
+---
+# Rôle dédié en lecture seule (principe du moindre privilège, inclut les ressources cluster comme nodes)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zabbix-read
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - nodes/proxy
+      - pods
+      - namespaces
+      - endpoints
+      - services
+      - events
+      - componentstatuses
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - daemonsets
+      - statefulsets
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics", "/livez", "/readyz"]
+    verbs: ["get"]
+---
+# Liaison du compte de service au rôle zabbix-read
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: zabbix-monitoring-binding
+subjects:
+  - kind: ServiceAccount
+    name: zabbix-monitoring
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: zabbix-read
+  apiGroup: rbac.authorization.k8s.io
+---
+# Création d'un Secret permanent pour Kubernetes 1.24+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zabbix-monitoring-token
+  namespace: default
+  annotations:
+    kubernetes.io/service-account.name: zabbix-monitoring
+type: kubernetes.io/service-account-token
