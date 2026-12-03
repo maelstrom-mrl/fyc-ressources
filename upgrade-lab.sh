@@ -59,9 +59,9 @@ fi
 
 # Détection de la racine du dépôt (compatible dépôt complet et dépôt ressources)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -d "$SCRIPT_DIR/module1/mise_a_niveau" ] || [ -f "$SCRIPT_DIR/AGENTS.md" ]; then
+if [ -d "$SCRIPT_DIR/mise_a_niveau/module1" ] || [ -f "$SCRIPT_DIR/AGENTS.md" ]; then
     REPO_ROOT="$SCRIPT_DIR"
-elif [ -d "$SCRIPT_DIR/../module1/mise_a_niveau" ] || [ -f "$SCRIPT_DIR/../AGENTS.md" ]; then
+elif [ -d "$SCRIPT_DIR/../mise_a_niveau/module1" ] || [ -f "$SCRIPT_DIR/../AGENTS.md" ]; then
     REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 else
     REPO_ROOT="$PWD"
@@ -166,7 +166,7 @@ run_remote_cmd() {
 
 # 2. Application cumulative des modules de 1 jusqu'à TARGET_MODULE
 for (( m=1; m<=TARGET_MODULE; m++ )); do
-    MOD_DIR="$REPO_ROOT/module${m}/mise_a_niveau"
+    MOD_DIR="$REPO_ROOT/mise_a_niveau/module${m}"
 
     if [ ! -d "$MOD_DIR" ]; then
         echo -e "${RED}Erreur : répertoire introuvable pour le module ${m} ($MOD_DIR)${NC}"
